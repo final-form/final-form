@@ -1,4 +1,5 @@
 import getIn from "./structure/getIn";
+import toPath from "./structure/toPath";
 import setIn from "./structure/setIn";
 import publishFieldState from "./publishFieldState";
 import filterFieldState from "./filterFieldState";
@@ -47,6 +48,9 @@ export const configOptions: ConfigKey[] = [
 ];
 
 const tripleEquals: IsEqual = (a: any, b: any): boolean => a === b;
+
+// Joins path segments for internal comparisons; cannot appear in normal field names
+const PATH_SEPARATOR = "\u0000";
 
 type InternalState<
   FormValues extends Record<string, any> = Record<string, any>,
@@ -613,7 +617,98 @@ function createForm<
 
     // FIX #487: For unregistered fields, check if their values differ from initialValues
     // This handles cases like FieldArray where the array itself isn't registered
+    // Keys that have registered descendants (e.g. "a" when "a.b" is registered) cannot
+    // be compared by reference: values written through setIn get new parent objects
+    // with identical content, which would be reported as a false positive. For those
+    // keys, compare structurally and skip paths that are registered fields (already
+    // covered, with their own isEqual, by the per-field dirty check above).
     if (!foundDirty) {
+      // Exact registered paths, and every proper ancestor of a registered path,
+      // so both lookups below are O(1)
+      const registeredPaths = new Set<string>();
+      const ancestorPaths = new Set<string>();
+      safeFieldKeys.forEach((fieldKey) => {
+        const parts = toPath(fieldKey);
+        registeredPaths.add(parts.join(PATH_SEPARATOR));
+        for (let i = 1; i < parts.length; i++) {
+          ancestorPaths.add(parts.slice(0, i).join(PATH_SEPARATOR));
+        }
+      });
+      const hasRegisteredDescendant = (path: string) => ancestorPaths.has(path);
+      const isTraversable = (value: any) =>
+        Array.isArray(value) ||
+        (value !== null &&
+          typeof value === "object" &&
+          [Object.prototype, null].includes(Object.getPrototypeOf(value)));
+      const differsOutsideRegisteredFields = (
+        current: any,
+        initial: any,
+        path: string,
+      ): boolean => {
+        if (current === initial || registeredPaths.has(path)) {
+          return false;
+        }
+        const currentTraversable = isTraversable(current);
+        const initialTraversable = isTraversable(initial);
+        // Subtrees without registered fields cannot hold copies made by setIn, so
+        // compare them as before (no recursion: also safe for cyclic values).
+        // shallowEqual cannot tell non-plain values (e.g. two different Dates) or
+        // mismatched containers ({} vs []) apart, so those count as changed.
+        if (!hasRegisteredDescendant(path)) {
+          return !(
+            currentTraversable &&
+            initialTraversable &&
+            Array.isArray(current) === Array.isArray(initial) &&
+            shallowEqual(current, initial)
+          );
+        }
+        // Recurse only when each side is a plain container or missing, at least one
+        // is a container, and two containers are of the same kind (array vs object)
+        const canCompareChildren =
+          (currentTraversable || current == null) &&
+          (initialTraversable || initial == null) &&
+          (currentTraversable || initialTraversable) &&
+          (!currentTraversable ||
+            !initialTraversable ||
+            Array.isArray(current) === Array.isArray(initial));
+        if (canCompareChildren) {
+          // Object.keys skips trailing empty slots, so ["a"] and ["a", <empty>]
+          // enumerate identically; a length change is always a change
+          if (
+            Array.isArray(current) &&
+            Array.isArray(initial) &&
+            current.length !== initial.length
+          ) {
+            return true;
+          }
+          const keys = new Set([
+            ...Object.keys(current || {}),
+            ...Object.keys(initial || {}),
+          ]);
+          const hasOwn = (obj: any, k: string) =>
+            obj != null && Object.prototype.hasOwnProperty.call(obj, k);
+          for (const k of keys) {
+            const childPath = path + PATH_SEPARATOR + k;
+            // A key present on only one side is a change even when its value is
+            // undefined (e.g. { b: 1, x: undefined } vs { b: 1 }), unless that
+            // path is covered by a registered field or leads to one
+            if (
+              hasOwn(current, k) !== hasOwn(initial, k) &&
+              !registeredPaths.has(childPath) &&
+              !hasRegisteredDescendant(childPath)
+            ) {
+              return true;
+            }
+            if (
+              differsOutsideRegisteredFields(current?.[k], initial?.[k], childPath)
+            ) {
+              return true;
+            }
+          }
+          return false;
+        }
+        return true;
+      };
       // Dedupe keys using Set to avoid duplicate checks
       const allKeys = new Set([
         ...Object.keys(formState.values || {}),
@@ -623,7 +718,10 @@ function createForm<
         if (!safeFields[key]) {
           const currentValue = (formState.values as any)?.[key];
           const initialValue = (formState.initialValues as any)?.[key];
-          if (!shallowEqual(currentValue, initialValue)) {
+          const differs = hasRegisteredDescendant(key)
+            ? differsOutsideRegisteredFields(currentValue, initialValue, key)
+            : !shallowEqual(currentValue, initialValue);
+          if (differs) {
             foundDirty = true;
             break;
           }
