@@ -1742,6 +1742,245 @@ describe("FinalForm.dirty - Issue #487", () => {
     expect(spy.mock.calls[3][0].values).toEqual({ items: [] });
   });
 });
+describe("FinalForm.dirty - unregistered parent with registered descendants", () => {
+  const noop = () => {};
+
+  it("should stay pristine when a 2-level nested field is registered with an initialValue", () => {
+    const form = createForm({
+      onSubmit: onSubmitMock,
+      initialValues: { a: { b: { c: "x" } } },
+    });
+    form.registerField("a.b.c", noop, { pristine: true }, {});
+    form.registerField("a.b.d", noop, { pristine: true }, { initialValue: true });
+
+    const state = form.getState();
+    expect(state.pristine).toBe(true);
+    expect(state.dirty).toBe(false);
+    expect(state.dirtyFields).toEqual({});
+  });
+
+  it("should stay pristine when the nested initialValue is already present in initialValues", () => {
+    const form = createForm({
+      onSubmit: onSubmitMock,
+      initialValues: { a: { b: { c: "x", d: true } } },
+    });
+    form.registerField("a.b.c", noop, { pristine: true }, {});
+    form.registerField("a.b.d", noop, { pristine: true }, { initialValue: true });
+
+    expect(form.getState().pristine).toBe(true);
+  });
+
+  it("should be dirty when a registered nested field differs from initialValues", () => {
+    const form = createForm({
+      onSubmit: onSubmitMock,
+      initialValues: { a: { b: { c: "x" } } },
+    });
+    form.registerField("a.b.c", noop, { pristine: true }, {});
+    form.registerField("a.b.d", noop, { pristine: true }, { initialValue: true });
+    form.change("a.b.d", false);
+
+    const state = form.getState();
+    expect(state.pristine).toBe(false);
+    expect(state.dirtyFields).toEqual({ "a.b.d": true });
+  });
+
+  it("should still be dirty when an unregistered sibling key differs", () => {
+    const form = createForm({
+      onSubmit: onSubmitMock,
+      initialValues: { a: { b: { c: "x" } }, items: ["1", "2"] },
+    });
+    form.registerField("a.b.c", noop, { pristine: true }, {});
+    expect(form.getState().pristine).toBe(true);
+
+    form.change("items", ["1"]);
+    expect(form.getState().pristine).toBe(false);
+  });
+});
+
+describe("FinalForm.dirty - unregistered descendants under a registered ancestor path", () => {
+  const noop = () => {};
+
+  it("should be dirty when an unregistered sibling inside a partially registered object changes", () => {
+    const form = createForm({
+      onSubmit: onSubmitMock,
+      initialValues: { a: { b: 1, x: 1 } },
+    });
+    form.registerField("a.b", noop, { pristine: true }, {});
+    expect(form.getState().pristine).toBe(true);
+
+    form.change("a.x", 2);
+    expect(form.getState().pristine).toBe(false);
+  });
+
+  it("should return to pristine when an unregistered sibling is changed back", () => {
+    const form = createForm({
+      onSubmit: onSubmitMock,
+      initialValues: { a: { b: 1, x: 1 } },
+    });
+    form.registerField("a.b", noop, { pristine: true }, {});
+
+    form.change("a.x", 2);
+    expect(form.getState().pristine).toBe(false);
+    form.change("a.x", 1);
+    expect(form.getState().pristine).toBe(true);
+  });
+
+  it("should be dirty when an unregistered array is shortened but one of its items is registered", () => {
+    const form = createForm({
+      onSubmit: onSubmitMock,
+      initialValues: { items: ["a", "b"] },
+    });
+    form.registerField("items[0]", noop, { pristine: true }, {});
+    expect(form.getState().pristine).toBe(true);
+
+    form.change("items", ["a"]);
+    expect(form.getState().pristine).toBe(false);
+  });
+
+  it("should be dirty when an empty object is added outside registered fields", () => {
+    const form = createForm({
+      onSubmit: onSubmitMock,
+      initialValues: { a: { b: 1 } },
+    });
+    form.registerField("a.b", noop, { pristine: true }, {});
+
+    form.change("a.x", {});
+    expect(form.getState().pristine).toBe(false);
+  });
+
+  it("should be dirty when an empty object is appended to an array with a registered item", () => {
+    const form = createForm({
+      onSubmit: onSubmitMock,
+      initialValues: { items: ["a"] },
+    });
+    form.registerField("items[0]", noop, { pristine: true }, {});
+
+    form.change("items", ["a", {}]);
+    expect(form.getState().pristine).toBe(false);
+  });
+
+  it("should terminate and be dirty when cyclic unregistered values are replaced", () => {
+    const first: any = {};
+    first.self = first;
+    const second: any = {};
+    second.self = second;
+    const form = createForm({
+      onSubmit: onSubmitMock,
+      initialValues: { a: { b: 1, x: first } },
+    });
+    form.registerField("a.b", noop, { pristine: true }, {});
+    expect(form.getState().pristine).toBe(true);
+
+    expect(() => form.change("a.x", second)).not.toThrow();
+    expect(form.getState().pristine).toBe(false);
+  });
+
+  it("should be dirty when an unregistered Date is replaced by a different Date", () => {
+    const form = createForm({
+      onSubmit: onSubmitMock,
+      initialValues: { a: { b: 1, when: new Date(0) } },
+    });
+    form.registerField("a.b", noop, { pristine: true }, {});
+    expect(form.getState().pristine).toBe(true);
+
+    form.change("a.when", new Date(1));
+    expect(form.getState().pristine).toBe(false);
+  });
+
+  it("should be dirty when an unregistered object is replaced by an array", () => {
+    const form = createForm({
+      onSubmit: onSubmitMock,
+      initialValues: { a: { b: 1, list: {} } },
+    });
+    form.registerField("a.b", noop, { pristine: true }, {});
+    expect(form.getState().pristine).toBe(true);
+
+    form.change("a.list", []);
+    expect(form.getState().pristine).toBe(false);
+  });
+
+  it("should stay pristine when an unregistered Date keeps the same reference", () => {
+    const when = new Date(0);
+    const form = createForm({
+      onSubmit: onSubmitMock,
+      initialValues: { a: { b: 1, when } },
+    });
+    form.registerField("a.b", noop, { pristine: true }, {});
+    form.change("a.b", 2);
+    form.change("a.b", 1);
+    expect(form.getState().pristine).toBe(true);
+  });
+
+  it("should be dirty when an unregistered key with an undefined value is added", () => {
+    const form = createForm({
+      onSubmit: onSubmitMock,
+      initialValues: { a: { b: 1 } },
+    });
+    form.registerField("a.b", noop, { pristine: true }, {});
+    expect(form.getState().pristine).toBe(true);
+
+    form.change("a", { b: 1, x: undefined });
+    expect(form.getState().pristine).toBe(false);
+  });
+
+  it("should be dirty when an unregistered key with an undefined value is removed", () => {
+    const form = createForm({
+      onSubmit: onSubmitMock,
+      initialValues: { a: { b: 1, x: undefined } },
+    });
+    form.registerField("a.b", noop, { pristine: true }, {});
+    expect(form.getState().pristine).toBe(true);
+
+    form.change("a", { b: 1 });
+    expect(form.getState().pristine).toBe(false);
+  });
+
+  it("should be dirty when an explicit undefined array element is added outside registered fields", () => {
+    const form = createForm({
+      onSubmit: onSubmitMock,
+      initialValues: { a: { b: 1, list: [1] } },
+    });
+    form.registerField("a.b", noop, { pristine: true }, {});
+    expect(form.getState().pristine).toBe(true);
+
+    form.change("a.list", [1, undefined]);
+    expect(form.getState().pristine).toBe(false);
+  });
+
+  it("should stay pristine when a copied ancestor has the same keys", () => {
+    const form = createForm({
+      onSubmit: onSubmitMock,
+      initialValues: { a: { b: 1, x: undefined } },
+    });
+    form.registerField("a.b", noop, { pristine: true }, {});
+    form.change("a", { b: 1, x: undefined });
+    expect(form.getState().pristine).toBe(true);
+  });
+
+  it("should be dirty when an array ancestor of a registered field loses a trailing empty slot", () => {
+    const items: any[] = ["a"];
+    items.length = 2;
+    const form = createForm({
+      onSubmit: onSubmitMock,
+      initialValues: { a: { items } },
+    });
+    form.registerField("a.items[0]", noop, { pristine: true }, {});
+    expect(form.getState().pristine).toBe(true);
+
+    form.change("a.items", ["a"]);
+    expect(form.getState().pristine).toBe(false);
+  });
+
+  it("should stay pristine when a copied array ancestor has the same length", () => {
+    const form = createForm({
+      onSubmit: onSubmitMock,
+      initialValues: { a: { items: ["a", "b"] } },
+    });
+    form.registerField("a.items[0]", noop, { pristine: true }, {});
+    form.change("a.items", ["a", "b"]);
+    expect(form.getState().pristine).toBe(true);
+  });
+});
 
 describe("FinalForm.validation timing - Issue #186", () => {
   it("should not crash when field is unregistered during validation", async () => {
