@@ -111,6 +111,7 @@ boolean
 `true` if this field's value has ever been changed since the last submission. `false` otherwise.
 
 Once `true`, it will remain `true` until the next submit action, or until the form or field state is reset.
+If synchronous validation blocks a submit and the field has a submission error, the flag stays `true` so consumers can tell that the error predates the edit.
 
 ## `name`
 

@@ -756,10 +756,13 @@ function createForm<
         state.fields[name].afterSubmit && state.fields[name].afterSubmit(),
     );
 
-  const resetModifiedAfterSubmit = (): void =>
-    Object.keys(state.fields).forEach(
-      (key) => (state.fields[key].modifiedSinceLastSubmit = false),
-    );
+  const resetModifiedAfterSubmit = (retainedSubmitErrors?: AnyObject): void => {
+    Object.keys(state.fields).forEach((key) => {
+      if (!retainedSubmitErrors || !getIn(retainedSubmitErrors, key)) {
+        state.fields[key].modifiedSinceLastSubmit = false;
+      }
+    });
+  };
 
   // generate initial errors
   runValidation(undefined, () => {
@@ -1266,7 +1269,8 @@ function createForm<
 
       if (hasSyncErrors()) {
         markAllFieldsTouched();
-        resetModifiedAfterSubmit();
+        // Retained submit errors should still reflect edits made since submission.
+        resetModifiedAfterSubmit(formState.submitErrors);
         state.formState.submitFailed = true;
         notifyFormListeners();
         notifyFieldListeners(undefined);

@@ -679,6 +679,42 @@ describe("FinalForm.submission", () => {
     });
   });
 
+  it("should not show a corrected field's old submit error after a blocked submit", async () => {
+    const onSubmit = jest.fn(() => ({
+      email: "Email already taken",
+      username: "Username already taken",
+      [FORM_ERROR]: "Account could not be created",
+    }));
+    const form = createForm({
+      initialValues: {
+        email: "taken@example.com",
+        name: "Ada",
+        username: "ada",
+      },
+      onSubmit,
+      validate: (values) => (values.name ? {} : { name: "Required" }),
+    });
+    form.registerField("email", () => {});
+    form.registerField("name", () => {});
+    form.registerField("username", () => {});
+
+    await form.submit();
+    expect(form.getFieldState("email").submitError).toBe("Email already taken");
+
+    form.change("email", "free@example.com");
+    form.change("name", "");
+    await form.submit();
+
+    const email = form.getFieldState("email");
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(form.getFieldState("name").error).toBe("Required");
+    expect(form.getFieldState("username").submitError).toBe(
+      "Username already taken",
+    );
+    expect(form.getState().submitError).toBe("Account could not be created");
+    expect(email.submitError && !email.modifiedSinceLastSubmit).toBeFalsy();
+  });
+
   it("should maintain field-level and form-level dirtySinceLastSubmit", () => {
     const onSubmit = jest.fn((values, form) => {
       const errors = {};
