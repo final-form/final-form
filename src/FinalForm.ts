@@ -894,6 +894,10 @@ function createForm<
           result[key] = getIn(formState.values as object, key);
           return result;
         }, {} as Record<string, any>);
+      const dirtyValues = dirtyFields.reduce((result, key) => {
+        result[key] = getIn(formState.values as object, key);
+        return result;
+      }, {} as Record<string, any>);
       // update initialValues and values
       formState.initialValues = values as InitialFormValues;
       formState.values = values as FormValues;
@@ -909,11 +913,31 @@ function createForm<
           savedKey !== key && (key.startsWith(savedKey + '[') || key.startsWith(savedKey + '.'))
         );
         if (overwrittenByAncestor) {
+          let restoredValue = getIn(formState.initialValues as object || {}, key);
+          dirtyFields.forEach((dirtyKey) => {
+            if (
+              dirtyKey !== key &&
+              (dirtyKey.startsWith(key + '[') || dirtyKey.startsWith(key + '.'))
+            ) {
+              const relativeKey = dirtyKey.startsWith(key + '[')
+                ? dirtyKey.slice(key.length)
+                : dirtyKey.slice(key.length + 1);
+              restoredValue = setIn(
+                (restoredValue === undefined || restoredValue === null ? {} : restoredValue) as object,
+                relativeKey,
+                dirtyValues[dirtyKey],
+              );
+            }
+          });
+          const currentValue = getIn(formState.values as object, key);
+          if (safeFields[key].isEqual(currentValue, restoredValue)) {
+            return;
+          }
           formState.values =
             ((setIn(
               formState.values as object,
               key,
-              getIn(formState.initialValues as object || {}, key),
+              restoredValue,
             ) as unknown) as FormValues) || ({} as FormValues);
         }
       });

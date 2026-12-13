@@ -107,4 +107,52 @@ describe('FinalForm.keepDirtyOnReinitialize - Issue #562', () => {
 
     expect(form.getState().values.links).toStrictEqual([{ platform: 'B', url: 'b' }])
   })
+
+  it('should preserve dirty descendants when a pristine parent is restored', () => {
+    const form = createForm({
+      onSubmit: () => {},
+      initialValues: {
+        group: { row: { id: 1, text: 'old' } },
+      },
+      keepDirtyOnReinitialize: true,
+    })
+
+    form.registerField('group', () => {}, {})
+    form.registerField('group.row', () => {}, {}, {
+      isEqual: (a: any, b: any) => a?.id === b?.id,
+    })
+    let textState: any
+    form.registerField(
+      'group.row.text',
+      (state) => {
+        textState = state
+      },
+      { value: true },
+    )
+
+    form.change('group.row.text', 'edited')
+    form.initialize({ group: { row: { id: 1, text: 'server' } } })
+
+    expect(textState.value).toBe('edited')
+    expect(form.getState().values.group.row.text).toBe('edited')
+  })
+
+  it('should not extend a shortened array when restoring an absent pristine child', () => {
+    const form = createForm({
+      onSubmit: () => {},
+      initialValues: {
+        links: [{ platform: 'A', url: 'a' }, { platform: 'B' }],
+      },
+      keepDirtyOnReinitialize: true,
+    })
+
+    form.registerField('links', () => {}, {})
+    form.registerField('links[0].url', () => {}, {})
+    form.registerField('links[1].url', () => {}, {})
+
+    form.change('links', [{ platform: 'A', url: 'a' }])
+    form.initialize({ links: [{ platform: 'A', url: 'a' }] })
+
+    expect(form.getState().values.links).toStrictEqual([{ platform: 'A', url: 'a' }])
+  })
 })
