@@ -1,5 +1,6 @@
 import getIn from "./structure/getIn";
 import setIn from "./structure/setIn";
+import toPath from "./structure/toPath";
 import publishFieldState from "./publishFieldState";
 import filterFieldState from "./filterFieldState";
 import filterFormState from "./filterFormState";
@@ -864,83 +865,29 @@ function createForm<
     initialize: (data: AnyObject | ((values: AnyObject) => Object)) => {
       const { fields, formState } = state;
       const safeFields = { ...fields };
-      const values = typeof data === "function" ? data(formState.values as object) : data;
-      if (!keepDirtyOnReinitialize) {
-        formState.values = values as FormValues;
-      }
-      // save dirty values, preferring the outermost dirty field because its
-      // value already contains every dirty descendant
-      const pristineFields: string[] = [];
-      const dirtyFields: string[] = [];
+      const values =
+        typeof data === "function" ? data(formState.values as object) : data;
+      let nextValues = values;
       if (keepDirtyOnReinitialize) {
-        Object.keys(safeFields).forEach((key) => {
-          const field = safeFields[key];
-          const pristine = field.isEqual(
-            getIn(formState.values as object, key),
-            getIn(formState.initialValues as object || {}, key),
-          );
-          if (pristine) {
-            pristineFields.push(key);
-          } else {
-            dirtyFields.push(key);
-          }
-        });
-      }
-      const savedDirtyValues = dirtyFields
-        .filter((key) => !dirtyFields.some((otherKey) =>
-          otherKey !== key && (key.startsWith(otherKey + '[') || key.startsWith(otherKey + '.'))
-        ))
-        .reduce((result, key) => {
-          result[key] = getIn(formState.values as object, key);
-          return result;
-        }, {} as Record<string, any>);
-      const dirtyValues = dirtyFields.reduce((result, key) => {
-        result[key] = getIn(formState.values as object, key);
-        return result;
-      }, {} as Record<string, any>);
-      // update initialValues and values
-      formState.initialValues = values as InitialFormValues;
-      formState.values = values as FormValues;
-      Object.keys(savedDirtyValues).forEach((key) => {
-        formState.values =
-          ((setIn(formState.values as object, key, savedDirtyValues[key]) as unknown) as FormValues) || ({} as FormValues);
-      });
-      // A saved parent value can overwrite registered children that kept their
-      // old value, so restore pristine children from the new initial values.
-      const savedDirtyKeys = Object.keys(savedDirtyValues);
-      pristineFields.forEach((key) => {
-        const overwrittenByAncestor = savedDirtyKeys.some((savedKey) =>
-          savedKey !== key && (key.startsWith(savedKey + '[') || key.startsWith(savedKey + '.'))
-        );
-        if (overwrittenByAncestor) {
-          let restoredValue = getIn(formState.initialValues as object || {}, key);
-          dirtyFields.forEach((dirtyKey) => {
-            if (
-              dirtyKey !== key &&
-              (dirtyKey.startsWith(key + '[') || dirtyKey.startsWith(key + '.'))
-            ) {
-              const relativeKey = dirtyKey.startsWith(key + '[')
-                ? dirtyKey.slice(key.length)
-                : dirtyKey.slice(key.length + 1);
-              restoredValue = setIn(
-                (restoredValue === undefined || restoredValue === null ? {} : restoredValue) as object,
-                relativeKey,
-                dirtyValues[dirtyKey],
-              );
+        // Apply parents first so dirty arrays keep unregistered data, then let
+        // each registered child keep its edits or take its new initial value.
+        Object.keys(safeFields)
+          .sort((a, b) => toPath(a).length - toPath(b).length)
+          .forEach((key) => {
+            const currentValue = getIn(formState.values as object, key);
+            const pristine = safeFields[key].isEqual(
+              currentValue,
+              getIn((formState.initialValues as object) || {}, key),
+            );
+            const nextValue = pristine ? getIn(values, key) : currentValue;
+            // Writing an absent child can extend a shortened array.
+            if (!Object.is(getIn(nextValues, key), nextValue)) {
+              nextValues = setIn(nextValues, key, nextValue) || {};
             }
           });
-          const currentValue = getIn(formState.values as object, key);
-          if (safeFields[key].isEqual(currentValue, restoredValue)) {
-            return;
-          }
-          formState.values =
-            ((setIn(
-              formState.values as object,
-              key,
-              restoredValue,
-            ) as unknown) as FormValues) || ({} as FormValues);
-        }
-      });
+      }
+      formState.initialValues = values as InitialFormValues;
+      formState.values = nextValues as FormValues;
       // Recalculate modified flag for all fields based on new initialValues
       Object.keys(safeFields).forEach((key) => {
         const field = safeFields[key];
