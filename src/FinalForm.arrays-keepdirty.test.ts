@@ -46,3 +46,65 @@ describe('FinalForm.keepDirtyOnReinitialize - Issue #366', () => {
     expect(lastName1State.value).toBe('NewSmith')
   })
 })
+
+describe('FinalForm.keepDirtyOnReinitialize - Issue #562', () => {
+  it('should keep the unregistered fields of an added dirty array row', () => {
+    const form = createForm({
+      onSubmit: () => {},
+      initialValues: {
+        links: [{ platform: 'A', url: 'a' }],
+      },
+      keepDirtyOnReinitialize: true,
+    })
+
+    form.registerField('links', () => {}, {})
+    form.registerField('links[0].url', () => {}, {})
+
+    // The user adds a row, but only its `url` has an input.
+    form.change('links', [
+      { platform: 'A', url: 'a' },
+      { platform: 'B', url: '' },
+    ])
+    form.registerField('links[1].url', () => {}, {})
+    form.change('links[1].url', 'b')
+
+    form.initialize({
+      links: [{ platform: 'A', url: 'a' }],
+      videos: [],
+    })
+
+    expect(form.getState().values.links).toStrictEqual([
+      { platform: 'A', url: 'a' },
+      { platform: 'B', url: 'b' },
+    ])
+  })
+
+  it('should keep a removed array row removed', () => {
+    const form = createForm({
+      onSubmit: () => {},
+      initialValues: {
+        links: [
+          { platform: 'A', url: 'a' },
+          { platform: 'B', url: 'b' },
+        ],
+      },
+      keepDirtyOnReinitialize: true,
+    })
+
+    form.registerField('links', () => {}, {})
+    form.registerField('links[0].url', () => {}, {})
+    form.registerField('links[1].url', () => {}, {})
+
+    form.change('links', [{ platform: 'B', url: 'b' }])
+
+    form.initialize({
+      links: [
+        { platform: 'A', url: 'a' },
+        { platform: 'B', url: 'b' },
+      ],
+      videos: [],
+    })
+
+    expect(form.getState().values.links).toStrictEqual([{ platform: 'B', url: 'b' }])
+  })
+})
