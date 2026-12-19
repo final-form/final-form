@@ -209,6 +209,8 @@ function createForm<
     lastFormState: undefined,
   };
   let inBatch = 0;
+  // validation requested during a batch, to be run once when the batch ends
+  let batchedValidation: { fieldChanged: string | undefined } | undefined;
   let validationPaused = false;
   let validationBlocked = false;
   let preventNotificationWhileValidationPaused = false;
@@ -403,7 +405,21 @@ function createForm<
       callback();
       return;
     }
+    if (inBatch) {
+      // only keep fieldChanged if every request in the batch was for that field
+      batchedValidation = {
+        fieldChanged:
+          !batchedValidation || batchedValidation.fieldChanged === fieldChanged
+            ? fieldChanged
+            : undefined,
+      };
+      callback();
+      return;
+    }
+    validateNow(fieldChanged, callback);
+  };
 
+  const validateNow = (fieldChanged: string | undefined, callback: () => void) => {
     const { fields, formState } = state;
     const safeFields = { ...fields };
     let fieldKeys = Object.keys(safeFields);
@@ -536,7 +552,10 @@ function createForm<
         // field async validation may affect formState validating
         // so force notifyFormListeners if validating is still 0 after callback finished
         // and lastFormState validating is true
-        if (state.formState.validating === 0 && state.lastFormState.validating) {
+        if (
+          state.formState.validating === 0 &&
+          state.lastFormState.validating
+        ) {
           notifyFormListeners();
         }
       };
@@ -769,10 +788,24 @@ function createForm<
   const api: FormApi<FormValues, InitialFormValues> = {
     batch: (fn: () => void) => {
       inBatch++;
-      fn();
-      inBatch--;
-      notifyFieldListeners(undefined);
-      notifyFormListeners();
+      try {
+        fn();
+      } finally {
+        inBatch--;
+        if (!inBatch) {
+          const notifyListeners = () => {
+            notifyFieldListeners(undefined);
+            notifyFormListeners();
+          };
+          const pending = batchedValidation;
+          batchedValidation = undefined;
+          if (pending) {
+            runValidation(pending.fieldChanged, notifyListeners);
+          } else {
+            notifyListeners();
+          }
+        }
+      }
     },
 
     blur: (name: keyof FormValues) => {
@@ -976,13 +1009,19 @@ function createForm<
       let haveValidator = false;
       const silent = fieldConfig && fieldConfig.silent;
       const isAsync = fieldConfig && fieldConfig.async;
-      const notify = () => {
+      const valuesBeforeRegister = state.formState.values;
+      const initialValuesBeforeRegister = state.formState.initialValues;
+      const notify = (onlyThisField = false) => {
         const callback = () => {
           if (silent && state.fields[name as string]) {
             notifyFieldListeners(name as string);
           } else {
             notifyFormListeners();
-            notifyFieldListeners(undefined);
+            notifyFieldListeners(
+              onlyThisField && state.fields[name as string]
+                ? (name as string)
+                : undefined,
+            );
           }
         };
         executeCallback(callback, !!isAsync);
@@ -1052,7 +1091,11 @@ function createForm<
       if (haveValidator) {
         runValidation(undefined, notify);
       } else {
-        notify();
+        // if no values changed, there is nothing new for other fields to see
+        notify(
+          state.formState.values === valuesBeforeRegister &&
+            state.formState.initialValues === initialValuesBeforeRegister,
+        );
       }
 
       return () => {
@@ -1262,6 +1305,13 @@ function createForm<
       const submitIsBlocked = beforeSubmit();
       if (submitIsBlocked) {
         return Promise.resolve(undefined);
+      }
+
+      if (batchedValidation && !validationPaused) {
+        // submitting inside a batch must not rely on outdated errors
+        const { fieldChanged } = batchedValidation;
+        batchedValidation = undefined;
+        validateNow(fieldChanged, () => {});
       }
 
       if (hasSyncErrors()) {
