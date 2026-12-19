@@ -128,4 +128,206 @@ describe("FinalForm.batching", () => {
     expect(firstField).toHaveBeenCalledTimes(2);
     expect(secondField).toHaveBeenCalledTimes(1); // not called
   });
+
+  it("should notify after a batch that does not trigger validation", () => {
+    const form = createForm({ onSubmit: onSubmitMock });
+    const formListener = jest.fn();
+    const field = jest.fn();
+    form.registerField("foo", field, { touched: true });
+    form.subscribe(formListener, { touched: true });
+    formListener.mockClear();
+    field.mockClear();
+
+    form.batch(() => {
+      form.focus("foo");
+      form.blur("foo");
+    });
+
+    expect(formListener).toHaveBeenCalledTimes(1);
+    expect(formListener.mock.calls[0][0].touched).toEqual({ foo: true });
+    expect(field).toHaveBeenCalledTimes(1);
+    expect(field.mock.calls[0][0].touched).toBe(true);
+  });
+
+  it("should notify after a batched change when validateOnBlur is true", () => {
+    const form = createForm({ onSubmit: onSubmitMock, validateOnBlur: true });
+    const field = jest.fn();
+    form.registerField("foo", field, { value: true });
+
+    form.batch(() => form.change("foo", "bar"));
+
+    expect(field).toHaveBeenCalledTimes(2);
+    expect(field.mock.calls[1][0].value).toBe("bar");
+  });
+
+  it("should notify after a batch while validation is paused without preventing notifications", () => {
+    const validate = jest.fn(() => ({}));
+    const form = createForm({ onSubmit: onSubmitMock, validate });
+    const field = jest.fn();
+    form.registerField("foo", field, { value: true });
+    form.pauseValidation(false);
+    validate.mockClear();
+
+    form.batch(() => form.change("foo", "bar"));
+
+    expect(field).toHaveBeenCalledTimes(2);
+    expect(validate).not.toHaveBeenCalled();
+    expect(form.isValidationPaused()).toBe(true);
+
+    form.resumeValidation();
+    expect(validate).toHaveBeenCalledTimes(1);
+  });
+
+  it("should keep validation paused when it is paused inside a batch", () => {
+    const validate = jest.fn(() => ({}));
+    const form = createForm({ onSubmit: onSubmitMock, validate });
+    form.registerField("foo", () => { }, {});
+    validate.mockClear();
+
+    form.batch(() => {
+      form.change("foo", "bar");
+      form.pauseValidation();
+    });
+
+    expect(form.isValidationPaused()).toBe(true);
+    expect(validate).not.toHaveBeenCalled();
+    form.resumeValidation();
+    expect(validate).toHaveBeenCalledTimes(1);
+  });
+
+  it("should notify when validation is resumed inside a batch", () => {
+    const form = createForm({ onSubmit: onSubmitMock });
+    const field = jest.fn();
+    form.registerField("foo", field, { value: true });
+    form.pauseValidation();
+
+    form.batch(() => {
+      form.change("foo", "bar");
+      form.resumeValidation();
+    });
+
+    expect(field).toHaveBeenCalledTimes(2);
+    expect(field.mock.calls[1][0].value).toBe("bar");
+  });
+
+  it("should validate only once, with the final values, for nested batches", () => {
+    const validate = jest.fn((values: any) =>
+      values.foo === "bad" ? { foo: "error" } : {},
+    );
+    const form = createForm<any>({ onSubmit: onSubmitMock, validate });
+    form.registerField("foo", () => { }, {});
+    validate.mockClear();
+
+    form.batch(() => {
+      form.change("foo", "good");
+      form.batch(() => form.change("foo", "bad"));
+      expect(validate).not.toHaveBeenCalled();
+    });
+
+    expect(validate).toHaveBeenCalledTimes(1);
+    expect(form.getState().errors).toEqual({ foo: "error" });
+  });
+
+  it("should respect validateFields unless several fields changed in the batch", () => {
+    const form = createForm<any>({ onSubmit: onSubmitMock });
+    const validators = { foo: jest.fn(), bar: jest.fn(), baz: jest.fn() };
+    Object.keys(validators).forEach((name) =>
+      form.registerField(name, () => { }, {}, {
+        getValidator: () => validators[name],
+        validateFields: [],
+      }),
+    );
+    jest.clearAllMocks();
+
+    form.batch(() => {
+      form.change("foo", "a");
+      form.change("foo", "b");
+    });
+    expect(validators.foo).toHaveBeenCalledTimes(1);
+    expect(validators.bar).not.toHaveBeenCalled();
+
+    form.batch(() => {
+      form.change("foo", "c");
+      form.change("bar", "c");
+    });
+    expect(validators.foo).toHaveBeenCalledTimes(2);
+    expect(validators.bar).toHaveBeenCalledTimes(1);
+  });
+
+  it("should not submit invalid values changed in the same batch", () => {
+    const onSubmit = jest.fn();
+    const form = createForm<any>({
+      onSubmit,
+      validate: (values) => (values.foo === "bad" ? { foo: "error" } : {}),
+    });
+    form.registerField("foo", () => { }, {});
+
+    form.batch(() => {
+      form.change("foo", "bad");
+      form.submit();
+    });
+
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(form.getState().submitFailed).toBe(true);
+  });
+
+  it("should recover and notify when the batch function throws", () => {
+    const form = createForm({ onSubmit: onSubmitMock });
+    const field = jest.fn();
+    form.registerField("foo", field, { value: true });
+
+    expect(() =>
+      form.batch(() => {
+        form.change("foo", "bar");
+        throw new Error("oops");
+      }),
+    ).toThrow("oops");
+    expect(field).toHaveBeenCalledTimes(2);
+
+    form.change("foo", "baz");
+    expect(field).toHaveBeenCalledTimes(3);
+  });
+
+  it("should submit valid values changed in the same batch", () => {
+    const onSubmit = jest.fn();
+    const form = createForm<any>({
+      onSubmit,
+      initialValues: { foo: "bad" },
+      validate: (values) => (values.foo === "bad" ? { foo: "error" } : {}),
+    });
+    form.registerField("foo", () => { }, {});
+
+    form.batch(() => {
+      form.change("foo", "good");
+      form.submit();
+    });
+
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(onSubmit.mock.calls[0][0]).toEqual({ foo: "good" });
+    expect(form.getState().submitSucceeded).toBe(true);
+  });
+
+  it("should run async validation once per batch and notify with the result", async () => {
+    const validator = jest.fn(async (value) =>
+      value === "bad" ? "async error" : undefined,
+    );
+    const form = createForm<any>({ onSubmit: onSubmitMock });
+    const field = jest.fn();
+    form.registerField("foo", field, { error: true }, {
+      getValidator: () => validator,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    validator.mockClear();
+    field.mockClear();
+
+    form.batch(() => {
+      form.change("foo", "good");
+      form.change("foo", "bad");
+    });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+
+    expect(validator).toHaveBeenCalledTimes(1);
+    expect(field).toHaveBeenCalledTimes(1);
+    expect(field.mock.calls[0][0].error).toBe("async error");
+  });
 });

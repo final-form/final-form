@@ -532,11 +532,20 @@ function createForm<
     if (hasAsyncValidations) {
       const afterPromise = () => {
         state.formState.validating--;
+        if (
+          nextAsyncValidationKey > asyncValidationPromiseKey &&
+          state.formState.validating > 0
+        ) {
+          return;
+        }
         callback();
         // field async validation may affect formState validating
         // so force notifyFormListeners if validating is still 0 after callback finished
         // and lastFormState validating is true
-        if (state.formState.validating === 0 && state.lastFormState.validating) {
+        if (
+          state.formState.validating === 0 &&
+          state.lastFormState.validating
+        ) {
           notifyFormListeners();
         }
       };
@@ -713,6 +722,18 @@ function createForm<
 
   let notifying: boolean = false;
   let scheduleNotification: boolean = false;
+  let formNotificationQueued = false;
+  const queueFormListenersNotification = () => {
+    if (formNotificationQueued) {
+      return;
+    }
+    formNotificationQueued = true;
+    void Promise.resolve().then(function () {
+      formNotificationQueued = false;
+      notifyFormListeners();
+    });
+  };
+
   const notifyFormListeners = () => {
     if (notifying) {
       scheduleNotification = true;
@@ -768,11 +789,27 @@ function createForm<
 
   const api: FormApi<FormValues, InitialFormValues> = {
     batch: (fn: () => void) => {
+      const pausedByBatch = !validationPaused;
+      if (pausedByBatch) {
+        validationPaused = true;
+      }
       inBatch++;
-      fn();
-      inBatch--;
-      notifyFieldListeners(undefined);
-      notifyFormListeners();
+      try {
+        fn();
+      } finally {
+        inBatch--;
+        if (pausedByBatch) {
+          validationPaused = false;
+        }
+      }
+      if (pausedByBatch && validationBlocked) {
+        validationBlocked = false;
+        runValidation(undefined, function () {
+          notifyFieldListeners(undefined);
+          notifyFormListeners();
+        });
+        return;
+      }
     },
 
     blur: (name: keyof FormValues) => {
@@ -976,13 +1013,21 @@ function createForm<
       let haveValidator = false;
       const silent = fieldConfig && fieldConfig.silent;
       const isAsync = fieldConfig && fieldConfig.async;
+      const valuesBeforeRegister = state.formState.values;
+      const initialValuesBeforeRegister = state.formState.initialValues;
+      let notifyAllFields = true;
       const notify = () => {
         const callback = () => {
           if (silent && state.fields[name as string]) {
             notifyFieldListeners(name as string);
           } else {
-            notifyFormListeners();
-            notifyFieldListeners(undefined);
+            if (notifyAllFields || !state.fields[name as string]) {
+              notifyFormListeners();
+              notifyFieldListeners(undefined);
+            } else {
+              queueFormListenersNotification();
+              notifyFieldListeners(name  as string);
+            }
           }
         };
         executeCallback(callback, !!isAsync);
@@ -1052,6 +1097,9 @@ function createForm<
       if (haveValidator) {
         runValidation(undefined, notify);
       } else {
+        notifyAllFields =
+          state.formState.values !== valuesBeforeRegister ||
+          state.formState.initialValues !== initialValuesBeforeRegister;
         notify();
       }
 
@@ -1096,7 +1144,7 @@ function createForm<
             });
           } else if (lastOne) {
             // values or errors may have changed
-            notifyFormListeners();
+            queueFormListenersNotification();
           }
         }
       };
