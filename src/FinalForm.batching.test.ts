@@ -330,4 +330,69 @@ describe("FinalForm.batching", () => {
     expect(field).toHaveBeenCalledTimes(1);
     expect(field.mock.calls[0][0].error).toBe("async error");
   });
+
+  it("should validate changes made before the batch function throws", () => {
+    const onSubmit = jest.fn();
+    const validate = jest.fn((values: any) =>
+      values.foo === "bad" ? { foo: "error" } : {},
+    );
+    const form = createForm<any>({ onSubmit, validate });
+    form.registerField("foo", () => { }, {});
+    validate.mockClear();
+
+    expect(() =>
+      form.batch(() => {
+        form.change("foo", "bad");
+        throw new Error("oops");
+      }),
+    ).toThrow("oops");
+    expect(validate).toHaveBeenCalledTimes(1);
+    expect(form.getState().errors).toEqual({ foo: "error" });
+
+    form.submit();
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    // nothing is left over to validate
+    form.resumeValidation();
+    expect(validate).toHaveBeenCalledTimes(1);
+  });
+
+  it("should not notify form listeners after a batch while notifications are prevented", () => {
+    const form = createForm<any>({ onSubmit: onSubmitMock });
+    const formListener = jest.fn();
+    form.registerField("foo", () => { }, {});
+    form.subscribe(formListener, { values: true });
+    form.pauseValidation();
+
+    form.batch(() => form.change("foo", "bar"));
+    expect(formListener).toHaveBeenCalledTimes(1);
+
+    form.resumeValidation();
+    expect(formListener).toHaveBeenCalledTimes(2);
+    expect(formListener.mock.calls[1][0].values).toEqual({ foo: "bar" });
+  });
+
+  it("should wait for async validation when submitting in a batch, without notifying early", async () => {
+    const onSubmit = jest.fn();
+    const form = createForm<any>({ onSubmit });
+    const field = jest.fn();
+    form.registerField("foo", field, { value: true, error: true }, {
+      getValidator: () => async (value) =>
+        value === "bad" ? "async error" : undefined,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    field.mockClear();
+
+    let submission: Promise<any> | undefined;
+    form.batch(() => {
+      form.change("foo", "bad");
+      submission = form.submit();
+      expect(field).not.toHaveBeenCalled();
+    });
+    await submission;
+
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(form.getState().errors).toEqual({ foo: "async error" });
+    expect(form.getState().submitFailed).toBe(true);
+  });
 });

@@ -179,4 +179,42 @@ describe("FinalForm.async.validation", () => {
       }, 10);
     }, 10);
   });
-}); 
+
+  it("should publish a field's completed validation while another field is still validating", async () => {
+    const form = createForm<any>({ onSubmit: () => { } });
+    const resolvers: Record<string, (error?: string) => void> = {};
+    const flush = () => new Promise((resolve) => setTimeout(resolve, 5));
+    const a = jest.fn();
+    const register = (name: string, subscriber: () => void) =>
+      form.registerField(name, subscriber, { validating: true }, {
+        validateFields: [],
+        getValidator: () => (value) =>
+          value
+            ? new Promise((resolve) => {
+              resolvers[name] = resolve;
+            })
+            : undefined,
+      });
+    register("a", a);
+    register("b", () => { });
+
+    form.change("a", "1");
+    form.change("b", "1");
+    expect(form.getFieldState("a")!.validating).toBe(true);
+
+    // a's run was superseded by b's, so its error must not be applied
+    resolvers.a("superseded error");
+    await flush();
+    expect(a.mock.calls.map(([state]) => state.validating)).toEqual([false, true, false]);
+    expect(form.getFieldState("a")!.validating).toBe(false);
+    expect(form.getFieldState("b")!.validating).toBe(true);
+    expect(form.getState().validating).toBe(true);
+    expect(form.getState().errors).toEqual({});
+
+    resolvers.b();
+    await flush();
+    expect(form.getFieldState("b")!.validating).toBe(false);
+    expect(form.getState().validating).toBe(false);
+    expect(a).toHaveBeenCalledTimes(3);
+  });
+});
