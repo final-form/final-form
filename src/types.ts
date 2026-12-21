@@ -183,6 +183,7 @@ export interface InternalFieldState<FieldValue = any> {
   name: string;
   touched: boolean;
   validateFields?: string[];
+  validationRunKey?: number;
   validators: {
     [index: number]: GetFieldValidator<FieldValue>;
   };

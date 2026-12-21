@@ -1,4 +1,5 @@
 import createForm from "./FinalForm";
+import { ARRAY_ERROR } from "./constants";
 
 const onSubmitMock = (values: any) => { };
 
@@ -179,4 +180,239 @@ describe("FinalForm.async.validation", () => {
       }, 10);
     }, 10);
   });
-}); 
+
+  it("should publish a field's completed validation while another field is still validating", async () => {
+    const form = createForm<any>({ onSubmit: () => { } });
+    const resolvers: Record<string, (error?: string) => void> = {};
+    const flush = () => new Promise((resolve) => setTimeout(resolve, 5));
+    const a = jest.fn();
+    const register = (name: string, subscriber: () => void) =>
+      form.registerField(name, subscriber, { validating: true }, {
+        validateFields: [],
+        getValidator: () => (value) =>
+          value
+            ? new Promise((resolve) => {
+              resolvers[name] = resolve;
+            })
+            : undefined,
+      });
+    register("a", a);
+    register("b", () => { });
+
+    form.change("a", "1");
+    form.change("b", "1");
+    expect(form.getFieldState("a")!.validating).toBe(true);
+
+    // b's run did not validate a, so a's result still counts
+    resolvers.a("a error");
+    await flush();
+    expect(a.mock.calls.map(([state]) => state.validating)).toEqual([false, true, false]);
+    expect(form.getFieldState("a")!.validating).toBe(false);
+    expect(form.getFieldState("b")!.validating).toBe(true);
+    expect(form.getState().validating).toBe(true);
+    expect(form.getState().errors).toEqual({ a: "a error" });
+
+    resolvers.b();
+    await flush();
+    expect(form.getState().errors).toEqual({ a: "a error" });
+    expect(form.getFieldState("b")!.validating).toBe(false);
+    expect(form.getState().validating).toBe(false);
+    expect(a).toHaveBeenCalledTimes(3);
+  });
+
+  describe("overlapping validation runs", () => {
+    const flush = () => new Promise((resolve) => setTimeout(resolve, 5));
+    const setup = (validateFieldsOfB: string[]) => {
+      const onSubmit = jest.fn();
+      const form = createForm<any>({ onSubmit });
+      const resolvers: Record<string, ((error?: string) => void)[]> = { a: [], b: [] };
+      const register = (name: string, validateFields: string[]) =>
+        form.registerField(name, () => { }, {}, {
+          validateFields,
+          getValidator: () => (value) =>
+            value
+              ? new Promise((resolve) => {
+                resolvers[name].push(resolve);
+              })
+              : undefined,
+        });
+      register("a", []);
+      register("b", validateFieldsOfB);
+      return { form, onSubmit, resolvers };
+    };
+
+    it("should keep a field's async error when a newer run did not validate that field", async () => {
+      const { form, onSubmit, resolvers } = setup([]);
+      form.change("a", "1");
+      form.change("b", "1");
+      form.submit();
+
+      // the newer run completes first
+      resolvers.b[0]();
+      await flush();
+      resolvers.a[0]("a error");
+      await flush();
+
+      expect(form.getState().errors).toEqual({ a: "a error" });
+      expect(form.getState().valid).toBe(false);
+      expect(form.getState().submitFailed).toBe(true);
+      expect(onSubmit).not.toHaveBeenCalled();
+    });
+
+    it("should ignore a field's async error when a newer run validated that field", async () => {
+      const { form, resolvers } = setup(["a"]);
+      form.change("a", "1");
+      form.change("b", "1");
+      expect(resolvers.a).toHaveLength(2);
+
+      resolvers.a[1]();
+      resolvers.b[0]();
+      await flush();
+      resolvers.a[0]("outdated error");
+      await flush();
+
+      expect(form.getState().errors).toEqual({});
+      expect(form.getState().valid).toBe(true);
+    });
+
+    it("should ignore a late result from a validator removed silently", async () => {
+      const form = createForm<any>({ onSubmit: () => { } });
+      const resolvers: ((error?: string) => void)[] = [];
+      const asyncValidator = () => (value) =>
+        value
+          ? new Promise((resolve) => {
+            resolvers.push(resolve);
+          })
+          : undefined;
+      form.registerField("a", () => { }, {}, { validateFields: [], getValidator: asyncValidator });
+      const unregister = form.registerField("a", () => { }, {}, {
+        silent: true,
+        validateFields: [],
+        getValidator: asyncValidator,
+      });
+      form.registerField("b", () => { }, {}, { validateFields: [] });
+      form.change("a", "1");
+      form.change("b", "1");
+      unregister();
+
+      // the removed validator resolves last; the remaining one has no error
+      resolvers[0]();
+      resolvers[1]("removed error");
+      await flush();
+      expect(form.getState().errors).toEqual({});
+    });
+
+    it("should keep a late result from a validator that is still registered", async () => {
+      const form = createForm<any>({ onSubmit: () => { } });
+      let resolve: (error?: string) => void = () => { };
+      form.registerField("a", () => { }, {}, {
+        validateFields: [],
+        getValidator: () => (value) =>
+          value
+            ? new Promise((r) => {
+              resolve = r;
+            })
+            : undefined,
+      });
+      const unregister = form.registerField("a", () => { }, {}, {
+        silent: true,
+        validateFields: [],
+        getValidator: () => () => undefined,
+      });
+      form.registerField("b", () => { }, {}, { validateFields: [] });
+      form.change("a", "1");
+      form.change("b", "1");
+      unregister();
+
+      resolve("a error");
+      await flush();
+      expect(form.getState().errors).toEqual({ a: "a error" });
+    });
+
+    it("should keep a newer child error when an older parent result arrives", async () => {
+      const form = createForm<any>({ onSubmit: () => { } });
+      let resolve: (error?: any) => void = () => { };
+      form.registerField("items", () => { }, {}, {
+        validateFields: [],
+        getValidator: () => (value) =>
+          value
+            ? new Promise((r) => {
+              resolve = r;
+            })
+            : undefined,
+      });
+      const child = jest.fn();
+      form.registerField("items[0]", child, { error: true }, {
+        validateFields: [],
+        getValidator: () => (value) => (value ? undefined : "Required"),
+      });
+      form.change("items", ["x"]);
+      form.change("items[0]", undefined);
+
+      const arrayError: any = [];
+      arrayError[ARRAY_ERROR] = "Too few";
+      resolve(arrayError);
+      await flush();
+
+      const errors = form.getState().errors as any;
+      expect(errors.items[0]).toBe("Required");
+      expect(errors.items[ARRAY_ERROR]).toBe("Too few");
+      expect(form.getFieldState("items[0]")!.error).toBe("Required");
+    });
+
+    it("should not restore an outdated child error when an older parent result arrives", async () => {
+      const form = createForm<any>({ onSubmit: () => { } });
+      let resolve: (error?: any) => void = () => { };
+      form.registerField("items", () => { }, {}, {
+        validateFields: [],
+        getValidator: () => (value) =>
+          value
+            ? new Promise((r) => {
+              resolve = r;
+            })
+            : undefined,
+      });
+      form.registerField("items[0]", () => { }, { error: true }, {
+        validateFields: [],
+        getValidator: () => (value) => (value ? undefined : "Required"),
+      });
+      form.change("items", [""]);
+      form.change("items[0]", "fixed");
+
+      resolve(["Required"]);
+      await flush();
+
+      expect(form.getFieldState("items[0]")!.error).toBeUndefined();
+      expect(form.getState().valid).toBe(true);
+    });
+
+    it("should not apply a cached error from a removed validator when validation completes", async () => {
+      const form = createForm<any>({ onSubmit: () => { } });
+      let resolve: (error?: string) => void = () => { };
+      const unregisterV1 = form.registerField("a", () => { }, {}, {
+        silent: true,
+        getValidator: () => (value) => (value ? "X" : undefined),
+      });
+      const unregisterV2 = form.registerField("a", () => { }, {}, {
+        silent: true,
+        getValidator: () => (value) =>
+          value
+            ? new Promise((r) => {
+              resolve = r;
+            })
+            : undefined,
+      });
+      form.registerField("a", () => { }, {}, {
+        getValidator: () => () => undefined,
+      });
+      form.change("a", "1");
+      expect(form.getState().errors).toEqual({ a: "X" });
+      unregisterV1();
+      unregisterV2();
+
+      resolve();
+      await flush();
+      expect(form.getState().errors).toEqual({});
+    });
+  });
+});

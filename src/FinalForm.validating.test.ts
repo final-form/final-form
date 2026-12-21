@@ -1823,4 +1823,17 @@ describe("FinalForm.validation - Issue #158", () => {
       form.change("items[1]", "another value");
     }).not.toThrow();
   });
+
+  it("should give a field without a validator the error its parent's validator returns for it", () => {
+    const form = createForm<any>({ onSubmit: onSubmitMock });
+    form.registerField("customers", () => { }, {}, {
+      getValidator: () => () => [{ firstName: "Required" }],
+    });
+    const firstName = jest.fn();
+    form.registerField("customers[0].firstName", firstName, { error: true });
+    form.change("other", "value");
+
+    expect(form.getState().errors).toEqual({ customers: [{ firstName: "Required" }] });
+    expect(form.getFieldState("customers[0].firstName")!.error).toBe("Required");
+  });
 });
