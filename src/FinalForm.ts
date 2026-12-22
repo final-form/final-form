@@ -782,13 +782,24 @@ function createForm<
       } finally {
         inBatch--;
       }
+      let notificationFailed = false;
+      let notificationError: unknown;
       try {
         notifyFieldListeners(undefined);
+      } catch (error) {
+        notificationFailed = true;
+        notificationError = error;
+      }
+      try {
         notifyFormListeners();
       } catch (error) {
-        if (!callbackFailed) {
-          throw error;
+        if (!notificationFailed) {
+          notificationFailed = true;
+          notificationError = error;
         }
+      }
+      if (notificationFailed && !callbackFailed) {
+        throw notificationError;
       }
       if (callbackFailed) {
         throw callbackError;

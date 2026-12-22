@@ -108,6 +108,31 @@ describe("FinalForm.batching", () => {
     expect(caught).toBe(cleanupError);
   });
 
+  it("notifies form subscribers when a field subscriber throws", () => {
+    const form = createForm({ onSubmit: onSubmitMock });
+    const formListener = jest.fn();
+    const fieldError = new Error("field update failed");
+    const fieldListener = jest.fn((state) => {
+      if (state.value === "updated") {
+        throw fieldError;
+      }
+    });
+    form.subscribe(formListener, { values: true });
+    form.registerField("firstField", fieldListener, { value: true });
+
+    expect(() =>
+      form.batch(() => {
+        form.change("firstField", "updated");
+      }),
+    ).toThrow(fieldError);
+
+    expect(formListener).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        values: { firstField: "updated" },
+      }),
+    );
+  });
+
   it("should resume notifications after a batch callback throws", () => {
     const form = createForm({ onSubmit: onSubmitMock });
     const formListener = jest.fn();
