@@ -199,6 +199,26 @@ describe("FinalForm.keepDirtyOnReinitialize - Issue #562", () => {
     },
   );
 
+  it("should not restore a removed row when its incoming child is defined", () => {
+    const form = createForm({
+      onSubmit: () => {},
+      initialValues: {
+        links: [{ platform: "A" }, { platform: "B" }],
+      },
+      keepDirtyOnReinitialize: true,
+    });
+
+    form.registerField("links", () => {}, {});
+    form.registerField("links[1].url", () => {}, {});
+
+    form.change("links", [{ platform: "A" }]);
+    form.initialize({
+      links: [{ platform: "A" }, { platform: "B", url: "server" }],
+    });
+
+    expect(form.getState().values.links).toStrictEqual([{ platform: "A" }]);
+  });
+
   it("should not extend a shortened array when restoring an absent pristine child", () => {
     const form = createForm({
       onSubmit: () => {},

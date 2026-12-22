@@ -767,6 +767,23 @@ function createForm<
     notifyFormListeners();
   });
 
+  const pathHasMissingArray = (state: object, key: string): boolean => {
+    let current: any = state;
+    for (const segment of toPath(key)) {
+      if (current === undefined || current === null || typeof current !== "object") {
+        return false;
+      }
+      if (
+        Array.isArray(current) &&
+        !Object.prototype.hasOwnProperty.call(current, segment)
+      ) {
+        return true;
+      }
+      current = current[segment];
+    }
+    return false;
+  };
+
   const api: FormApi<FormValues, InitialFormValues> = {
     batch: (fn: () => void) => {
       inBatch++;
@@ -881,7 +898,10 @@ function createForm<
             );
             const nextValue = pristine ? getIn(values, key) : currentValue;
             // Writing an absent child can extend a shortened array.
-            if (!Object.is(getIn(nextValues, key), nextValue)) {
+            if (
+              !pathHasMissingArray(formState.values as object, key) &&
+              !Object.is(getIn(nextValues, key), nextValue)
+            ) {
               nextValues = setIn(nextValues, key, nextValue) || {};
             }
           });
