@@ -1,6 +1,6 @@
 import createForm from "./FinalForm";
 
-const onSubmitMock = (values, callback) => { };
+const onSubmitMock = (values, callback) => {};
 
 describe("FinalForm.batching", () => {
   [false, true].forEach((callbackFails) => {
@@ -129,6 +129,54 @@ describe("FinalForm.batching", () => {
     expect(formListener).toHaveBeenLastCalledWith(
       expect.objectContaining({
         values: { firstField: "updated" },
+      }),
+    );
+  });
+
+  it("notifies every field and preserves the first field subscriber error", () => {
+    const form = createForm({ onSubmit: onSubmitMock });
+    const firstError = new Error("first field failed");
+    const firstField = jest.fn((state) => {
+      if (state.value === "updated") {
+        throw firstError;
+      }
+    });
+    const secondField = jest.fn();
+    form.registerField("firstField", firstField, { value: true });
+    form.registerField("secondField", secondField, { value: true });
+
+    expect(() =>
+      form.batch(() => {
+        form.change("firstField", "updated");
+        form.change("secondField", "updated");
+      }),
+    ).toThrow(firstError);
+
+    expect(secondField).toHaveBeenLastCalledWith(
+      expect.objectContaining({ value: "updated" }),
+    );
+  });
+
+  it("runs a pending form notification after a subscriber throws", () => {
+    const form = createForm({ onSubmit: onSubmitMock });
+    const notificationError = new Error("form subscriber failed");
+    let shouldThrow = true;
+    const formListener = jest.fn((state) => {
+      if (state.values.firstField === "first") {
+        form.change("secondField", "second");
+        if (shouldThrow) {
+          shouldThrow = false;
+          throw notificationError;
+        }
+      }
+    });
+    form.subscribe(formListener, { values: true });
+
+    expect(() => form.change("firstField", "first")).toThrow(notificationError);
+
+    expect(formListener).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        values: { firstField: "first", secondField: "second" },
       }),
     );
   });
