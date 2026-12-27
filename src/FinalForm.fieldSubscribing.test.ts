@@ -58,6 +58,50 @@ describe("Field.subscribing", () => {
     expect(form.getRegisteredFields()).toEqual([]);
   });
 
+  it.each([false, true])(
+    "clears form active state only when the focused field's last subscriber unregisters (destroyOnUnregister: %s)",
+    (destroyOnUnregister) => {
+      const form = createForm({
+        onSubmit: onSubmitMock,
+        initialValues: { foo: "kept", bar: "untouched" },
+        destroyOnUnregister,
+      });
+      const activeValues = [];
+      form.subscribe(({ active }) => activeValues.push(active), {
+        active: true,
+      });
+      const removeFirst = form.registerField("foo", () => {}, { active: true });
+      const removeLast = form.registerField("foo", () => {}, { active: true });
+      const removeOther = form.registerField("bar", () => {}, { active: true });
+      form.focus("foo");
+      expect(form.getFieldState("foo").active).toBe(true);
+      removeOther();
+      expect(form.getState().active).toBe("foo");
+      removeFirst();
+      expect(form.getState().active).toBe("foo");
+      expect(form.getRegisteredFields()).toEqual(["foo"]);
+      removeLast();
+      expect(form.getRegisteredFields()).toEqual([]);
+      expect(form.getFieldState("foo")).toBeUndefined();
+      expect(form.getState().values.foo).toBe(
+        destroyOnUnregister ? undefined : "kept",
+      );
+      expect(form.getState().active).toBeUndefined();
+      expect(activeValues).toEqual([undefined, "foo", undefined]);
+      form.registerField("foo", () => {}, { active: true });
+      expect(form.getFieldState("foo").active).toBe(false);
+      form.focus("foo");
+      form.blur("foo");
+      expect(activeValues).toEqual([
+        undefined,
+        "foo",
+        undefined,
+        "foo",
+        undefined,
+      ]);
+    },
+  );
+
   it("should provide a access to field state", () => {
     const form = createForm({ onSubmit: onSubmitMock });
     form.registerField("foo", () => { }, {});
