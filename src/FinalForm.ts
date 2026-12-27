@@ -1079,6 +1079,9 @@ function createForm<
         if (lastOne) {
           delete state.fieldSubscribers[name as string];
           delete state.fields[name as string];
+          if (state.formState.active === name) {
+            delete state.formState.active;
+          }
           if (validatorRemoved) {
             state.formState.errors =
               setIn(state.formState.errors, name as string, undefined) || {};
